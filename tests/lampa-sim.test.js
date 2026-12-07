@@ -122,7 +122,7 @@ function run(name) {
     assert.ok(rows.every(r => r.screen.includes('main')));
     assert.ok(settings.length > 20, 'настройки зарегистрированы');
     const ver = settings.find(p => p.param.name === 'aiadvisor_version');
-    assert.ok(ver && ver.field.description === '0.29', 'версия показана в настройках');
+    assert.ok(ver && ver.field.description === '0.30', 'версия показана в настройках');
 
     // повторная загрузка плагина не дублирует ряды и настройки
     const settingsBefore = settings.length;
@@ -322,6 +322,20 @@ function run(name) {
     assert.ok(retried.results.some(r => r.id === 1), 'после одной ошибки 500 запрос повторён и сериал найден');
     assert.strictEqual(tmdbCalls.filter(c => c.method === 'tv/1').length >= 2, true, 'было минимум два обращения');
     global.__tmdbFail = null;
+
+    // трассировка кэша: при включении пишет причину пересчёта или использования кэша
+    const traceLogs = [];
+    const origLog = console.log;
+    console.log = (...a) => { traceLogs.push(a.join(' ')); };
+    window.aiadvisorTrace(true);
+    await run('aiadvisor_anime');
+    store['aiadvisor_anime_year_from'] = '2016';
+    await run('aiadvisor_anime');
+    store['aiadvisor_anime_year_from'] = '';
+    window.aiadvisorTrace(false);
+    console.log = origLog;
+    assert.ok(traceLogs.some(l => /aiadvisor trace\] anime: (кэш использован|кэша нет|подпись изменилась)/.test(l)), 'трассировка пишет статус кэша ряда');
+    assert.ok(traceLogs.some(l => /настройки группы/.test(l)), 'трассировка называет изменившуюся часть подписи');
 
     // ряд «Новое у ваших сериалов»: у Наруто (id 1) пять дней назад вышла 1 серия 3 сезона
     const fresh = await run('aiadvisor_new');

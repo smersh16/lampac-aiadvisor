@@ -513,12 +513,12 @@
     // ряды и настройки регистрируются по два раза
     if (window.aiadvisor_loaded) return;
     window.aiadvisor_loaded = true;
-    window.aiadvisor_version = '0.29';
+    window.aiadvisor_version = '0.30';
 
     // =====================================================================
     //  Часть Lampa
     // =====================================================================
-    var VERSION = '0.29';
+    var VERSION = '0.30';
     var HOST = '{localhost}';
     var TOKEN = '{token}';
     var CACHE_HOURS = 6;
@@ -780,6 +780,8 @@
         if (prepared && Date.now() - prepared.ts < 30000) return cb(prepared.data);
         if (preparing) return preparing.push(cb);
         preparing = [cb];
+        var prepStart = Date.now();
+        trace('журнал и история: загрузка с сервера (память действует 30 с)');
 
         loadJournal(function (journal) {
             var snapshot = snapshotHistory();
@@ -803,6 +805,7 @@
                     for (var sk in grouped.skipped) thrown[sk] = grouped.skipped[sk];
                     var data = { journal: journal, snapshot: snapshot, merged: grouped, enriched: changed.length, thrown: thrown, favCount: favCount };
                     prepared = { ts: Date.now(), data: data };
+                    trace('журнал и история готовы за ' + (Date.now() - prepStart) + ' мс (дозапрошено жанров: ' + changed.length + ')');
 
                     var waiters = preparing;
                     preparing = null;
@@ -820,8 +823,33 @@
         return c.results;
     }
 
-    function cacheSet(cat, sig, results) {
-        Lampa.Storage.set(storageKey(cat, 'cache'), { ts: Date.now(), sig: sig, results: results });
+    function cacheSet(cat, sig, results, parts) {
+        Lampa.Storage.set(storageKey(cat, 'cache'), { ts: Date.now(), sig: sig, parts: parts || [], results: results });
+    }
+
+    // Трассировка кэша: aiadvisorTrace(true) в консоли; сообщения [aiadvisor trace]
+    function traceOn() {
+        try { return Lampa.Storage.get('aiadvisor_trace', false) === true; } catch (e) { return false; }
+    }
+
+    function trace(text) {
+        if (traceOn()) console.log('[aiadvisor trace] ' + text);
+    }
+
+    var SIG_NAMES = ['версия плагина', 'настройки группы', 'ответ ИИ (время)', 'число закладок', 'число «брошено/не интересно»', '8 последних просмотров'];
+
+    function traceCache(cat, sig, parts) {
+        if (!traceOn()) return;
+        var c = Lampa.Storage.get(storageKey(cat, 'cache'), '');
+        if (!c || typeof c !== 'object') return trace(cat + ': кэша нет, будет пересчёт');
+        var age = Math.round((Date.now() - c.ts) / 60000);
+        if (Date.now() - c.ts > CACHE_HOURS * 3600 * 1000) return trace(cat + ': кэш устарел (' + age + ' мин), пересчёт');
+        if (c.sig === sig) return trace(cat + ': кэш использован (возраст ' + age + ' мин)');
+        var diff = [];
+        (parts || []).forEach(function (p, i) {
+            if (!c.parts || c.parts[i] !== p) diff.push(SIG_NAMES[i] + ': было «' + String(c.parts ? c.parts[i] : '?').slice(0, 80) + '», стало «' + String(p).slice(0, 80) + '»');
+        });
+        trace(cat + ': подпись изменилась, пересчёт (возраст кэша ' + age + ' мин). Что изменилось → ' + (diff.join(' | ') || 'неизвестно (кэш прежнего формата)'));
     }
 
     // ---- запросы кандидатов ----
@@ -1241,7 +1269,9 @@
             var merged = data.merged;
             var items = merged.byCat[cat] || [];
             var aiState = aiCached(cat);
-            var sig = VERSION + '|' + JSON.stringify(rawPrefs(cat)) + '|ai' + (aiState && aiState.ts ? aiState.ts : 0) + '|' + data.favCount + '|' + Object.keys(data.thrown || {}).length + '|' + items.slice(0, SEEDS).map(function (i) { return i.media + i.id; }).join(',');
+            var sigParts = [VERSION, JSON.stringify(rawPrefs(cat)), 'ai' + (aiState && aiState.ts ? aiState.ts : 0), String(data.favCount), String(Object.keys(data.thrown || {}).length), items.slice(0, SEEDS).map(function (i) { return i.media + i.id; }).join(',')];
+            var sig = sigParts.join('|');
+            if (!limit) traceCache(cat, sig, sigParts);
 
             var cached = limit ? null : cacheGet(cat, sig);
             if (cached) return cb(cached);
@@ -1306,7 +1336,7 @@
                 if (limit) return cb(results);
 
                 withAi(cat, prefs, items, rankCtx, results, debug, data.thrown || {}, function (final) {
-                    cacheSet(cat, sig, final);
+                    cacheSet(cat, sig, final, sigParts);
                     cb(final);
                 });
             });
@@ -1443,6 +1473,7 @@
                     if (rawPrefs(cat).enabled === false) return;
 
                     return function (callback) {
+                        trace('главная запросила ряд «' + cat + '»');
                         recommend(cat, function (results) {
                             callback({ title: 'Для вас: ' + Core.CAT_TITLES[cat], results: results });
                         });
@@ -1835,6 +1866,12 @@
                 }, JSON.stringify(ask), { headers: { 'Content-Type': 'application/json' } });
             });
         });
+    };
+
+    window.aiadvisorTrace = function (on) {
+        on = on !== false;
+        Lampa.Storage.set('aiadvisor_trace', on);
+        console.log('[aiadvisor] трассировка кэша', on ? 'включена: откройте главную и смотрите строки [aiadvisor trace]' : 'выключена');
     };
 
     window.aiadvisorDebug = function (cat) {
