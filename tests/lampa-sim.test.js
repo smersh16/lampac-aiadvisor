@@ -122,7 +122,7 @@ function run(name) {
     assert.ok(rows.every(r => r.screen.includes('main')));
     assert.ok(settings.length > 20, 'настройки зарегистрированы');
     const ver = settings.find(p => p.param.name === 'aiadvisor_version');
-    assert.ok(ver && ver.field.description === '0.32', 'версия показана в настройках');
+    assert.ok(ver && ver.field.description === '0.33', 'версия показана в настройках');
 
     // повторная загрузка плагина не дублирует ряды и настройки
     const settingsBefore = settings.length;
@@ -357,6 +357,17 @@ function run(name) {
     console.log = log2;
     assert.ok(withoutCache.results.length > 0, 'ряд показан, хотя кэш не записался');
     assert.ok(quotaLogs.some(l => /ошибка записи кэша ряда «anime»/.test(l)), 'ошибка записи кэша сообщена');
+
+    // два одновременных открытия главной не запускают два расчёта одного ряда
+    store['aiadvisor_movie_cache'] = '';
+    const mBefore = tmdbCalls.length;
+    await run('aiadvisor_movie');
+    const single = tmdbCalls.length - mBefore;
+    store['aiadvisor_movie_cache'] = '';
+    const dBefore = tmdbCalls.length;
+    const pair = await Promise.all([run('aiadvisor_movie'), run('aiadvisor_movie')]);
+    assert.strictEqual(tmdbCalls.length - dBefore, single, 'одновременные открытия дали один расчёт, а не два');
+    assert.deepStrictEqual(pair[0].results.map(r => r.id), pair[1].results.map(r => r.id), 'оба получили один и тот же ряд');
 
     // ряд «Новое у ваших сериалов»: у Наруто (id 1) пять дней назад вышла 1 серия 3 сезона
     const fresh = await run('aiadvisor_new');

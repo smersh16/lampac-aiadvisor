@@ -513,12 +513,12 @@
     // ряды и настройки регистрируются по два раза
     if (window.aiadvisor_loaded) return;
     window.aiadvisor_loaded = true;
-    window.aiadvisor_version = '0.32';
+    window.aiadvisor_version = '0.33';
 
     // =====================================================================
     //  Часть Lampa
     // =====================================================================
-    var VERSION = '0.32';
+    var VERSION = '0.33';
     var HOST = '{localhost}';
     var TOKEN = '{token}';
     var CACHE_HOURS = 6;
@@ -1276,6 +1276,9 @@
         });
     }
 
+    // Расчёты рядов, которые идут прямо сейчас: повторное открытие главной ждёт тот же расчёт, а не запускает второй
+    var inflight = {};
+
     function recommend(cat, cb, debug, limit) {
         var prefs = Core.normalizePrefs(rawPrefs(cat));
         if (!prefs.enabled) return cb([]);
@@ -1292,6 +1295,21 @@
 
             var cached = limit ? null : cacheGet(cat, sig);
             if (cached) return cb(cached);
+
+            if (!limit && !debug) {
+                var flightKey = cat + '|' + sig;
+                if (inflight[flightKey]) {
+                    trace(cat + ': такой же пересчёт уже идёт, жду его');
+                    inflight[flightKey].push(cb);
+                    return;
+                }
+                inflight[flightKey] = [cb];
+                cb = function (res) {
+                    var waiting = inflight[flightKey] || [];
+                    delete inflight[flightKey];
+                    waiting.forEach(function (f) { f(res); });
+                };
+            }
 
             var profile = Core.buildProfile(items);
             profile.neg = Core.negativeGenres(data.thrown || {}, items, cat);
