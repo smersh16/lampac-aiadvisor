@@ -513,12 +513,12 @@
     // ряды и настройки регистрируются по два раза
     if (window.aiadvisor_loaded) return;
     window.aiadvisor_loaded = true;
-    window.aiadvisor_version = '0.31';
+    window.aiadvisor_version = '0.32';
 
     // =====================================================================
     //  Часть Lampa
     // =====================================================================
-    var VERSION = '0.31';
+    var VERSION = '0.32';
     var HOST = '{localhost}';
     var TOKEN = '{token}';
     var CACHE_HOURS = 6;
@@ -828,8 +828,20 @@
         return c.results;
     }
 
+    // Запись кэша ряда. Ошибка хранилища (переполнение и т.п.) не должна ломать показ ряда, но сообщается в консоль
     function cacheSet(cat, sig, results, parts) {
-        Lampa.Storage.set(storageKey(cat, 'cache'), { ts: Date.now(), sig: sig, parts: parts || [], results: results });
+        var entry = { ts: Date.now(), sig: sig, parts: parts || [], results: results };
+        try {
+            Lampa.Storage.set(storageKey(cat, 'cache'), entry);
+            var back = Lampa.Storage.get(storageKey(cat, 'cache'), '');
+            if (!back || back.sig !== sig) {
+                console.log('[aiadvisor] кэш ряда «' + cat + '» НЕ записался (хранилище браузера не приняло ' + JSON.stringify(entry).length + ' байт)');
+            } else {
+                trace(cat + ': кэш записан (' + results.length + ' карточек, ' + JSON.stringify(entry).length + ' байт)');
+            }
+        } catch (e) {
+            console.log('[aiadvisor] ошибка записи кэша ряда «' + cat + '» (' + JSON.stringify(entry).length + ' байт):', e && e.message ? e.message : e);
+        }
     }
 
     // Трассировка кэша: aiadvisorTrace(true) в консоли; сообщения [aiadvisor trace]
@@ -1295,7 +1307,9 @@
             }
 
             var requestList = buildRequests(cat, prefs, profile);
+            var startedAt = Date.now();
             fetchAll(requestList, function (raw, failedCount) {
+              try {
                 var map = {};
                 raw.forEach(function (r) {
                     var k = Core.seenKey(Core.mediaOf(r), r.id);
@@ -1341,9 +1355,15 @@
                 if (limit) return cb(results);
 
                 withAi(cat, prefs, items, rankCtx, results, debug, data.thrown || {}, function (final) {
+                    trace(cat + ': ряд пересчитан за ' + (Date.now() - startedAt) + ' мс, карточек: ' + final.length + ', запросов к TMDB: ' + requestList.length + ', не удалось: ' + failedCount);
                     cacheSet(cat, sig, final, sigParts);
                     cb(final);
                 });
+              } catch (e) {
+                // ошибка в расчёте не должна оставлять ряд «вечно загружающимся»
+                console.log('[aiadvisor] ОШИБКА расчёта ряда «' + cat + '»:', e && e.stack ? e.stack : e);
+                cb([]);
+              }
             });
         });
     }

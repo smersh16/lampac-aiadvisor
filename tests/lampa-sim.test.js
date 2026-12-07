@@ -59,7 +59,7 @@ global.Lampa = {
     Noty: { show: (t) => { global.__noty = t; } },
     Storage: {
         get: (k, d) => (k in store ? store[k] : (d === undefined ? '' : d)),
-        set: (k, v) => { store[k] = v; }
+        set: (k, v) => { if (global.__storageFull && /_cache$/.test(k)) throw new Error('QuotaExceededError'); store[k] = v; }
     },
     Utils: { addUrlComponent: (u, c) => u + (u.includes('?') ? '&' : '?') + c },
     Reguest: function () {
@@ -122,7 +122,7 @@ function run(name) {
     assert.ok(rows.every(r => r.screen.includes('main')));
     assert.ok(settings.length > 20, 'настройки зарегистрированы');
     const ver = settings.find(p => p.param.name === 'aiadvisor_version');
-    assert.ok(ver && ver.field.description === '0.31', 'версия показана в настройках');
+    assert.ok(ver && ver.field.description === '0.32', 'версия показана в настройках');
 
     // повторная загрузка плагина не дублирует ряды и настройки
     const settingsBefore = settings.length;
@@ -345,6 +345,18 @@ function run(name) {
     console.log = origLog;
     assert.ok(traceLogs.some(l => /aiadvisor trace\] anime: (кэш использован|кэша нет|подпись изменилась)/.test(l)), 'трассировка пишет статус кэша ряда');
     assert.ok(traceLogs.some(l => /настройки группы/.test(l)), 'трассировка называет изменившуюся часть подписи');
+
+    // хранилище переполнено: ряд всё равно показывается, ошибка сообщается в консоль
+    const quotaLogs = [];
+    const log2 = console.log;
+    console.log = (...a) => { quotaLogs.push(a.join(' ')); };
+    global.__storageFull = true;
+    store['aiadvisor_anime_cache'] = '';
+    const withoutCache = await run('aiadvisor_anime');
+    global.__storageFull = false;
+    console.log = log2;
+    assert.ok(withoutCache.results.length > 0, 'ряд показан, хотя кэш не записался');
+    assert.ok(quotaLogs.some(l => /ошибка записи кэша ряда «anime»/.test(l)), 'ошибка записи кэша сообщена');
 
     // ряд «Новое у ваших сериалов»: у Наруто (id 1) пять дней назад вышла 1 серия 3 сезона
     const fresh = await run('aiadvisor_new');
