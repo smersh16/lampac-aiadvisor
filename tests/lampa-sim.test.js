@@ -122,7 +122,7 @@ function run(name) {
     assert.ok(rows.every(r => r.screen.includes('main')));
     assert.ok(settings.length > 20, 'настройки зарегистрированы');
     const ver = settings.find(p => p.param.name === 'aiadvisor_version');
-    assert.ok(ver && ver.field.description === '0.30', 'версия показана в настройках');
+    assert.ok(ver && ver.field.description === '0.31', 'версия показана в настройках');
 
     // повторная загрузка плагина не дублирует ряды и настройки
     const settingsBefore = settings.length;
@@ -316,12 +316,21 @@ function run(name) {
     assert.strictEqual(tmdbCalls.length, before, 'повторный вызов берётся из кэша');
 
     // временная ошибка TMDB повторяется, постоянная 404 — нет
-    global.__tmdbFail = { 'tv/1': 1 };
-    store['aiadvisor_new_cache'] = '';
-    const retried = await run('aiadvisor_new');
-    assert.ok(retried.results.some(r => r.id === 1), 'после одной ошибки 500 запрос повторён и сериал найден');
-    assert.strictEqual(tmdbCalls.filter(c => c.method === 'tv/1').length >= 2, true, 'было минимум два обращения');
+    global.__tmdbFail = { 'discover/tv': 1 };
+    store['aiadvisor_anime_cache'] = '';
+    const discoverBefore = tmdbCalls.filter(c => c.method === 'discover/tv').length;
+    await run('aiadvisor_anime');
+    assert.ok(tmdbCalls.filter(c => c.method === 'discover/tv').length - discoverBefore >= 2, 'подборка discover после ошибки повторена');
     global.__tmdbFail = null;
+
+    // карточка по id не повторяется (404 там обычное дело)
+    global.__tmdbFail = { 'tv/1': 5 };
+    store['aiadvisor_new_cache'] = '';
+    const detailBefore = tmdbCalls.filter(c => c.method === 'tv/1').length;
+    await run('aiadvisor_new');
+    assert.strictEqual(tmdbCalls.filter(c => c.method === 'tv/1').length - detailBefore, 1, 'запрос карточки по id не повторяется');
+    global.__tmdbFail = null;
+    store['aiadvisor_new_cache'] = '';
 
     // трассировка кэша: при включении пишет причину пересчёта или использования кэша
     const traceLogs = [];

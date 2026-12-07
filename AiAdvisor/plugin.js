@@ -513,12 +513,12 @@
     // ряды и настройки регистрируются по два раза
     if (window.aiadvisor_loaded) return;
     window.aiadvisor_loaded = true;
-    window.aiadvisor_version = '0.30';
+    window.aiadvisor_version = '0.31';
 
     // =====================================================================
     //  Часть Lampa
     // =====================================================================
-    var VERSION = '0.30';
+    var VERSION = '0.31';
     var HOST = '{localhost}';
     var TOKEN = '{token}';
     var CACHE_HOURS = 6;
@@ -559,15 +559,18 @@
     }
 
     // ---- сеть: TMDB через встроенный источник Lampa (учитывает прокси и ключ) ----
-    // Запрос к TMDB с повтором: до 3 попыток (паузы 0,8 и 2 с). Ответы «не найдено/нет доступа» не повторяются
+    // Запрос к TMDB с повтором: до 3 попыток (паузы 0,8 и 2 с) для поиска и подборок.
+    // Карточки по id (tv/123, movie/456) не повторяются: Lampa не сообщает причину ошибки, а «нет такой карточки» (404)
+    // там обычное дело, и повтор давал задержку ~3 секунды при каждом открытии главной
     var RETRY_PAUSE = [800, 2000];
+    var DETAIL_RE = /^(tv|movie)\/\d+(\?.*)?$/;
 
     function tmdbGet(method, params, ok, fail, attempt) {
         attempt = attempt || 0;
 
         function failed(e) {
             var status = e && (e.status || (e.responseJSON && e.responseJSON.status_code));
-            var giveUp = attempt >= RETRY_PAUSE.length || status === 404 || status === 401 || status === 422;
+            var giveUp = attempt >= RETRY_PAUSE.length || DETAIL_RE.test(method) || status === 404 || status === 401 || status === 422;
             if (giveUp) return fail && fail(e);
             setTimeout(function () { tmdbGet(method, params, ok, fail, attempt + 1); }, RETRY_PAUSE[attempt]);
         }
@@ -764,6 +767,8 @@
                     release();
                     finish();
                 }, function () {
+                    // карточки нет в TMDB (или временная ошибка): не повторять сутки, а не при каждом открытии главной
+                    skip[key] = now - 6 * 86400000;
                     release();
                     finish();
                 });
