@@ -59,9 +59,9 @@ public static class AiClient
     static string token;
     static DateTime tokenUntil;
 
-    public static async Task<AiOutcome> Recommend(string key, string cat, List<string> historyLines, List<string> skipLines, string rules = "")
+    public static async Task<AiOutcome> Recommend(string key, string cat, List<string> historyLines, List<string> skipLines, string rules = "", List<string> seenLines = null)
     {
-        string hash = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(cat + "\n" + string.Join("\n", historyLines) + "\n--\n" + rules)));
+        string hash = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(cat + "\n" + string.Join("\n", historyLines) + "\n--\n" + rules + (seenLines != null && seenLines.Count > 0 ? "\n#seen" : ""))));
 
         if (cache.TryGetValue(key, out var hit) && hit.hash == hash && DateTime.UtcNow - hit.at < CacheTtl)
             return Copy(hit.result, "cache");
@@ -95,7 +95,7 @@ public static class AiClient
                 return Remember(key, Fail("no_certificates"));
 
             lastCall[key] = DateTime.UtcNow;
-            string answer = await Ask(client, conf, Prompt(cat, historyLines, skipLines, rules));
+            string answer = await Ask(client, conf, Prompt(cat, historyLines, skipLines, rules, seenLines));
             var result = Parse(answer);
 
             if (!result.Ok)
@@ -168,7 +168,7 @@ public static class AiClient
         }
     }
 
-    static string Prompt(string cat, List<string> historyLines, List<string> skipLines, string rules)
+    static string Prompt(string cat, List<string> historyLines, List<string> skipLines, string rules, List<string> seenLines = null)
     {
         string requirements = string.IsNullOrEmpty(rules) ? string.Empty : "Обязательные требования пользователя: " + rules + ". ";
 
@@ -176,14 +176,19 @@ public static class AiClient
             : "Пользователю не интересно или он бросил (учти это при определении вкуса и не предлагай такое и похожее):\n"
               + string.Join("\n", skipLines) + "\n\n";
 
+        string seen = seenLines == null || seenLines.Count == 0 ? string.Empty
+            : "Уже знакомо пользователю (не предлагай эти названия; «понравилось» учитывай при определении вкуса, «не досмотрел» считай слабым сигналом не в пользу):\n"
+              + string.Join("\n", seenLines) + "\n\n";
+
         return "История просмотров пользователя (категория: " + cat + "):\n" + string.Join("\n", historyLines) + "\n\n"
             + skip
+            + seen
             + "Учитывай жанры, режиссёров, актёров, страну и студию, рейтинг, ключевые слова и сюжет: "
             + "найди общее среди понравившегося и среди того, что не зашло. "
             + "Сначала в 2-3 предложениях, начиная со слова ВКУС:, опиши вкус пользователя (одной строкой). "
             + requirements
             + "Затем предложи 30 названий, которые могут понравиться, включая малоизвестные, "
-            + "но не из истории выше. Каждое название с новой строки в формате: Название (год). "
+            + "но не из истории и не из списков выше. Каждое название с новой строки в формате: Название (год). "
             + "Названия на русском, если есть общеизвестный перевод.";
     }
 

@@ -339,6 +339,25 @@ public class AiAdvisorController : BaseController
             }
         }
 
+        // «Уже знакомо»: остальная история и закладки с флагом отношения; ИИ не предлагает эти названия
+        var seenLines = new List<string>();
+        if (src["seen"] is JArray seen)
+        {
+            foreach (var token in seen.Take(150))
+            {
+                if (token is not JObject h)
+                    continue;
+
+                string seenTitle = Oneline(h.Value<string>("t"), 80);
+                if (seenTitle.Length == 0)
+                    continue;
+
+                int seenYear = h.Value<int?>("y") ?? 0;
+                string seenFlag = Oneline(h.Value<string>("f"), 20);
+                seenLines.Add(seenTitle + (seenYear > 0 ? " (" + seenYear + ")" : "") + (seenFlag.Length > 0 ? " — " + seenFlag : ""));
+            }
+        }
+
         // правила пользователя (год, жанры, стоп-слова): ИИ не предлагает то, что всё равно отсеется
         var rules = new List<string>();
         if (src["rules"] is JObject ro)
@@ -356,7 +375,7 @@ public class AiAdvisorController : BaseController
                 rules.Add("не предлагай, если в названии или описании встречается: " + ruleStop);
         }
 
-        var result = await AiClient.Recommend(area + "|" + cat, cat, lines, skipLines, string.Join("; ", rules));
+        var result = await AiClient.Recommend(area + "|" + cat, cat, lines, skipLines, string.Join("; ", rules), seenLines);
 
         return ContentTo(JsonConvert.SerializeObject(new
         {

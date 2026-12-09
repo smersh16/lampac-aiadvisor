@@ -389,6 +389,37 @@
             return null;
         }
 
+        // Список «уже знакомо» для ИИ: записи журнала, не вошедшие в exclude (ключи seenKey), и закладки Lampa.
+        // Флаг f — отношение пользователя. favs: [{ card, type }]. Только то, что известно точно:
+        // «нравится» и «просмотрено» — списки Lampa; остальные закладки — просто «в закладках».
+        function seenList(items, exclude, favs, cat, limit) {
+            var taken = {};
+            (exclude || []).forEach(function (k) { taken[k] = true; });
+            var entries = [];
+
+            function add(k, t, y, f, pr, ts) {
+                if (!k || taken[k] || !t) return;
+                taken[k] = true;
+                entries.push({ t: String(t).slice(0, 80), y: y || 0, f: f, pr: pr, ts: ts || 0 });
+            }
+
+            (favs || []).forEach(function (e) {
+                var c = e && e.card;
+                if (!c || !toInt(c.id) || e.type === 'thrown' || categoryOf(c) !== cat) return;
+                var f = e.type === 'like' ? 'понравилось' : e.type === 'viewed' ? 'смотрел' : 'в закладках';
+                add(seenKey(mediaOf(c), c.id), titleOf(c), yearOf(c), f, e.type === 'like' ? 0 : 3, 0);
+            });
+
+            (items || []).forEach(function (i) {
+                if (!i || !i.t) return;
+                var f = i.x === 2 || i.p >= 80 ? 'смотрел' : i.p >= 0 ? 'не досмотрел' : 'открывал';
+                add(seenKey(i.media, i.id), i.t, i.y, f, 2, i.ts);
+            });
+
+            entries.sort(function (a, b) { return a.pr - b.pr || b.ts - a.ts; });
+            return entries.slice(0, limit || 150).map(function (e) { return { t: e.t, y: e.y, f: e.f }; });
+        }
+
         // Рекомендации ИИ занимают до slots мест, расставлены через две позиции; остальное — локальный подбор
         function mergeAi(local, ai, limit, slots) {
             var picked = ai.slice(0, Math.min(slots, limit));
@@ -502,6 +533,7 @@
             parseAiTitle: parseAiTitle,
             matchAi: matchAi,
             mergeAi: mergeAi,
+            seenList: seenList,
             rank: rank
         };
     })();
@@ -518,7 +550,7 @@
     // =====================================================================
     //  Часть Lampa
     // =====================================================================
-    var VERSION = '0.34';
+    var VERSION = '0.35';
     var HOST = '{localhost}';
     var TOKEN = '{token}';
     var CACHE_HOURS = 6;
@@ -923,6 +955,7 @@
     // ---- ИИ-подбор (необязательный): сервер спрашивает GigaChat, плагин проверяет названия через TMDB ----
     var AI_SLOTS = 8;
     var AI_TTL = 24 * 3600 * 1000;
+    var SEEN_MAX = 150;  // сколько коротких строк «уже знакомо» уходит ИИ
 
     function aiKey(cat) { return 'aiadvisor_ai_' + cat; }
 
@@ -1055,7 +1088,7 @@
     }
 
     function aiSig(recent, skips, cat) {
-        return recent.map(function (i) { return i.media + i.id + ':' + (i.p === undefined ? -1 : i.p); }).join(',') + '|' + JSON.stringify(aiRules(cat));  // список «не интересно» в ключ не входит: новая отметка не вызывает запрос к ИИ
+        return recent.map(function (i) { return i.media + i.id + ':' + (i.p === undefined ? -1 : i.p); }).join(',') + '|' + JSON.stringify(aiRules(cat)) + '|s1';  // список «не интересно» в ключ не входит: новая отметка не вызывает запрос к ИИ
     }
 
     function fetchAi(cat, items, skips, cb) {
@@ -1076,9 +1109,12 @@
                 .map(function (e) { e.o = (meta[e.k] || {}).on || ''; return e; });
 
             ensureShiki(shikiList, function (shiki) {
+                var known = recent.map(function (i) { return i.media + ':' + i.id; }).concat(skips.map(function (e) { return e.k; }));
+                var seen = Core.seenList(items, known, favoriteEntries(), cat, SEEN_MAX);
                 var body = JSON.stringify({
                     cat: cat,
                     rules: aiRules(cat),
+                    seen: seen,
                     history: recent.map(function (i) {
                         var k = i.media + ':' + i.id;
                         var row = { t: i.t, y: i.y, p: i.p === undefined ? -1 : i.p, g: genreNames((i.g || []).filter(function (g) { return g !== 16; })) };
@@ -1628,6 +1664,16 @@
 
     function favoriteCards(type) {
         try { return Lampa.Favorite.get({ type: type }) || []; } catch (e) { return []; }
+    }
+
+    // Закладки Lampa со своим типом списка: для флагов «понравилось», «смотрел», «в закладках»
+    function favoriteEntries() {
+        var out = [];
+        FAV_TYPES.forEach(function (t) {
+            if (t === 'thrown') return;
+            favoriteCards(t).forEach(function (c) { if (c && c.id) out.push({ card: c, type: t }); });
+        });
+        return out;
     }
 
     function addFavorites(watched) {
