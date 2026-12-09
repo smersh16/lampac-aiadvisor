@@ -1950,7 +1950,7 @@
     function registerBadge() {
         try {
             var st = document.createElement('style');
-            st.textContent = '.aiadvisor-badge{position:absolute;top:.4em;left:.4em;z-index:3;padding:.15em .5em;'
+            st.textContent = '.aiadvisor-badge{position:absolute;bottom:.4em;left:.4em;z-index:3;padding:.15em .5em;'
                 + 'border-radius:.4em;background:#7c3aed;color:#fff;font-size:1em;font-weight:700;line-height:1.3;'
                 + 'letter-spacing:.05em;pointer-events:none}';
             document.head.appendChild(st);
