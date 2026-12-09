@@ -1171,7 +1171,7 @@
         net.timeout(100000);
         net.silent(apiUrl('/aiadvisor/ai'), function (json) {
             if (json && json.success && json.titles && json.titles.length) {
-                var entry = { sig: sig, ts: Date.now(), taste: json.taste || '', titles: json.titles, src: json.source || '' };
+                var entry = { sig: sig, ts: Date.now(), taste: json.taste || '', titles: json.titles, src: json.source || '', seen: json.seen };
                 Lampa.Storage.set(aiKey(cat), entry);
                 setAiStatus(cat, '');
                 cb(entry);
@@ -1189,7 +1189,7 @@
     // Названия от модели -> карточки TMDB (поиск по названию и году, совпадение названия обязательно)
     function resolveAi(cat, titles, cb) {
         var medias = cat === 'tv' ? ['tv'] : cat === 'movie' ? ['movie'] : ['tv', 'movie'];
-        var parsed = titles.map(Core.parseAiTitle).filter(Boolean).slice(0, 40);
+        var parsed = titles.map(Core.parseAiTitle).filter(Boolean).slice(0, 50);
         var found = new Array(parsed.length);
         var loose = new Array(parsed.length);
         var near = new Array(parsed.length);
@@ -1299,7 +1299,7 @@
                     try {
                         var sent = JSON.parse(lastAiBody[cat] || '{}');
                         console.log('[aiadvisor] ИИ: образец запроса (' + cat + ') —', JSON.stringify((sent.history || []).slice(0, 2)), '| skip:', JSON.stringify((sent.skip || []).slice(0, 1)));
-                        console.log('[aiadvisor] ИИ: seen в запросе (' + cat + '):', (sent.seen || []).length, 'строк; образец:', JSON.stringify((sent.seen || []).slice(0, 5)));
+                        console.log('[aiadvisor] ИИ: seen в запросе (' + cat + '): отправлено', (sent.seen || []).length, ', принято сервером', ai.seen === undefined ? 'нет данных' : ai.seen, '; образец:', JSON.stringify((sent.seen || []).slice(0, 5)));
                     } catch (e) { /* без образца */ }
                     console.log('[aiadvisor] ИИ: принято по смягчённому правилу (' + (looseUsed || []).length + '):\n' + ((looseUsed || []).join('\n') || '—'));
                     console.log('[aiadvisor] ИИ: не найдено в TMDB (' + (misses || []).length + '):\n' + ((misses || []).join('\n') || '—'));

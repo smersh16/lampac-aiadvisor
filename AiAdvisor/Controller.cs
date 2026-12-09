@@ -383,7 +383,8 @@ public class AiAdvisorController : BaseController
             error = result.Error,
             taste = result.Taste,
             titles = result.Titles,
-            source = result.Source
+            source = result.Source,
+            seen = seenLines.Count
         }), "application/json; charset=utf-8");
     }
 

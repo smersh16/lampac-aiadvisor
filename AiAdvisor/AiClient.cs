@@ -168,6 +168,10 @@ public static class AiClient
         }
     }
 
+    // Сколько названий просим у ИИ: большая часть предложений отсеивается как уже виденное, запас нужен для ряда.
+    // Каждое название при проверке в TMDB стоит до двух запросов (tv и movie), а у аккаунта лимит запросов в час: не раздувать.
+    const int TitlesAsked = 45;
+
     static string Prompt(string cat, List<string> historyLines, List<string> skipLines, string rules, List<string> seenLines = null)
     {
         string requirements = string.IsNullOrEmpty(rules) ? string.Empty : "Обязательные требования пользователя: " + rules + ". ";
@@ -187,8 +191,9 @@ public static class AiClient
             + "найди общее среди понравившегося и среди того, что не зашло. "
             + "Сначала в 2-3 предложениях, начиная со слова ВКУС:, опиши вкус пользователя (одной строкой). "
             + requirements
-            + "Затем предложи 30 названий, которые могут понравиться, включая малоизвестные, "
-            + "но не из истории и не из списков выше. Каждое название с новой строки в формате: Название (год). "
+            + "Затем предложи " + TitlesAsked + " названий, которые могут понравиться, включая малоизвестные, "
+            + "но строго не из истории и не из списков выше: ни одно предложенное название не должно в них встречаться, даже в другом переводе. "
+            + "Каждое название с новой строки в формате: Название (год). "
             + "Названия на русском, если есть общеизвестный перевод.";
     }
 
@@ -202,7 +207,7 @@ public static class AiClient
             {
                 ["model"] = conf.Value<string>("model") ?? "GigaChat-3-Ultra",
                 ["temperature"] = 0.3,
-                ["max_tokens"] = 2200,
+                ["max_tokens"] = 3000,
                 ["messages"] = new JArray
                 {
                     new JObject { ["role"] = "system", ["content"] = "Ты эксперт по кино и сериалам. Отвечай обычным текстом по строкам, без JSON и без вступлений." },
@@ -355,6 +360,6 @@ public static class AiClient
         if (taste.Length > 600)
             taste = taste.Substring(0, 600);
 
-        return new AiOutcome { Ok = true, Taste = taste, Titles = titles.Take(40).ToArray() };
+        return new AiOutcome { Ok = true, Taste = taste, Titles = titles.Take(50).ToArray() };
     }
 }
