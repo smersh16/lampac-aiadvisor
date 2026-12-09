@@ -358,7 +358,7 @@
 
         // «Название (2019)» -> { title, year }
         function parseAiTitle(line) {
-            var m = /^(.*?)\s*\((\d{4})\)\s*$/.exec(String(line || '').trim());
+            var m = /^(.*?)\s*\((\d{4})\)[\s.,;]*$/.exec(String(line || '').trim());  // допускаем точку/запятую после скобки: «Название (2025).»
             if (!m || !m[1].trim()) return null;
             return { title: m[1].trim(), year: toInt(m[2]) };
         }
