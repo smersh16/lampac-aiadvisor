@@ -158,6 +158,8 @@ test('разнообразие не режет ряд, если других к�
 test('parseAiTitle: название и год', () => {
     assert.deepStrictEqual(Core.parseAiTitle('Мейр из Исттауна (2021)'), { title: 'Мейр из Исттауна', year: 2021 });
     assert.strictEqual(Core.parseAiTitle('без года'), null);
+    assert.deepStrictEqual(Core.parseAiTitle('Вечность Югурэ (2025).'), { title: 'Вечность Югурэ', year: 2025 });
+    assert.deepStrictEqual(Core.parseAiTitle('Маг-обманщик (2024) ,'), { title: 'Маг-обманщик', year: 2024 });
 });
 test('matchAi: совпадение названия и года ±1', () => {
     const res = [{ id: 1, name: 'Другое', first_air_date: '2021-01-01' }, { id: 2, name: 'Мейр из Исттауна', original_name: 'Mare of Easttown', first_air_date: '2021-04-18' }];

@@ -358,7 +358,7 @@
 
         // «Название (2019)» -> { title, year }
         function parseAiTitle(line) {
-            var m = /^(.*?)\s*\((\d{4})\)\s*$/.exec(String(line || '').trim());
+            var m = /^(.*?)\s*\((\d{4})\)[\s.,;]*$/.exec(String(line || '').trim());  // допускаем точку/запятую после скобки: «Название (2025).»
             if (!m || !m[1].trim()) return null;
             return { title: m[1].trim(), year: toInt(m[2]) };
         }
@@ -518,7 +518,7 @@
     // =====================================================================
     //  Часть Lampa
     // =====================================================================
-    var VERSION = '0.33';
+    var VERSION = '0.34';
     var HOST = '{localhost}';
     var TOKEN = '{token}';
     var CACHE_HOURS = 6;
@@ -1237,7 +1237,7 @@
             var valid = cards.filter(function (c) {
                 return Core.categoryOf(c) === cat && Core.score(c, rankCtx) !== null && !timelineWatched(c);
             });
-            valid.forEach(function (c) { c.overview = 'Рекомендует ИИ. ' + (c.overview || ''); });
+            valid.forEach(function (c) { c.aiadvisor_ai = true; c.overview = 'Рекомендует ИИ. ' + (c.overview || ''); });
             done(Core.mergeAi(results, valid, 20, AI_SLOTS));
         });
     }
@@ -1257,7 +1257,7 @@
                     if (timelineWatched(c)) { rejected.push(name + ' — просмотрено по таймлайну'); return false; }
                     return true;
                 });
-                valid.forEach(function (c) { c.overview = 'Рекомендует ИИ. ' + (c.overview || ''); });
+                valid.forEach(function (c) { c.aiadvisor_ai = true; c.overview = 'Рекомендует ИИ. ' + (c.overview || ''); });
                 if (debug) {
                     console.log('[aiadvisor] ИИ: ответ', ({ new: 'новый', cache: 'из кэша сервера', interval: 'прежний (новый не чаще раза в 10 минут)' })[ai.src] || ai.src || '?', '; названий получено', ai.titles.length);
                     try {
@@ -1927,12 +1927,50 @@
         }, true);
     };
 
+
+    // ---- значок «AI» на карточках, подобранных ИИ ----
+    // Lampa кладёт данные карточки в свойство card_data DOM-элемента .card (проверено на Lampa 3.2.8).
+    // Флаг aiadvisor_ai ставится на карточку при подборе и сохраняется в кэше ряда.
+    function badgeCards() {
+        var list = document.querySelectorAll('.card:not(.aiadvisor-checked)');
+        for (var i = 0; i < list.length; i++) {
+            var el = list[i];
+            if (!el.card_data) continue;  // данные ещё не привязаны: проверим при следующей мутации
+            el.classList.add('aiadvisor-checked');
+            if (!el.card_data.aiadvisor_ai) continue;
+            var host = el.querySelector('.card__view') || el;
+            if (host.querySelector('.aiadvisor-badge')) continue;
+            var b = document.createElement('div');
+            b.className = 'aiadvisor-badge';
+            b.textContent = 'AI';
+            host.appendChild(b);
+        }
+    }
+
+    function registerBadge() {
+        try {
+            var st = document.createElement('style');
+            st.textContent = '.aiadvisor-badge{position:absolute;bottom:.4em;left:.4em;z-index:3;padding:.15em .5em;'
+                + 'border-radius:.4em;background:#7c3aed;color:#fff;font-size:1em;font-weight:700;line-height:1.3;'
+                + 'letter-spacing:.05em;pointer-events:none}';
+            document.head.appendChild(st);
+
+            var timer = null;
+            new MutationObserver(function () {
+                if (timer) return;
+                timer = setTimeout(function () { timer = null; badgeCards(); }, 150);
+            }).observe(document.body, { childList: true, subtree: true });
+            badgeCards();
+        } catch (e) { /* без значка */ }
+    }
+
     function start() {
         if (ready) return;
         ready = true;
         registerSettings();
         registerRows();
         registerMarks();
+        registerBadge();
         pullPrefs();
     }
 
