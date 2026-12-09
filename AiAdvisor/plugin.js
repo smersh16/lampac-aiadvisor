@@ -1299,6 +1299,7 @@
                     try {
                         var sent = JSON.parse(lastAiBody[cat] || '{}');
                         console.log('[aiadvisor] ИИ: образец запроса (' + cat + ') —', JSON.stringify((sent.history || []).slice(0, 2)), '| skip:', JSON.stringify((sent.skip || []).slice(0, 1)));
+                        console.log('[aiadvisor] ИИ: seen в запросе (' + cat + '):', (sent.seen || []).length, 'строк; образец:', JSON.stringify((sent.seen || []).slice(0, 5)));
                     } catch (e) { /* без образца */ }
                     console.log('[aiadvisor] ИИ: принято по смягчённому правилу (' + (looseUsed || []).length + '):\n' + ((looseUsed || []).join('\n') || '—'));
                     console.log('[aiadvisor] ИИ: не найдено в TMDB (' + (misses || []).length + '):\n' + ((misses || []).join('\n') || '—'));
