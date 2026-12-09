@@ -59,9 +59,9 @@ public static class AiClient
     static string token;
     static DateTime tokenUntil;
 
-    public static async Task<AiOutcome> Recommend(string key, string cat, List<string> historyLines, List<string> skipLines, string rules = "")
+    public static async Task<AiOutcome> Recommend(string key, string cat, List<string> historyLines, List<string> skipLines, string rules = "", List<string> seenLines = null)
     {
-        string hash = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(cat + "\n" + string.Join("\n", historyLines) + "\n--\n" + rules)));
+        string hash = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(cat + "\n" + string.Join("\n", historyLines) + "\n--\n" + rules + (seenLines != null && seenLines.Count > 0 ? "\n#seen" : ""))));
 
         if (cache.TryGetValue(key, out var hit) && hit.hash == hash && DateTime.UtcNow - hit.at < CacheTtl)
             return Copy(hit.result, "cache");
@@ -95,7 +95,7 @@ public static class AiClient
                 return Remember(key, Fail("no_certificates"));
 
             lastCall[key] = DateTime.UtcNow;
-            string answer = await Ask(client, conf, Prompt(cat, historyLines, skipLines, rules));
+            string answer = await Ask(client, conf, Prompt(cat, historyLines, skipLines, rules, seenLines));
             var result = Parse(answer);
 
             if (!result.Ok)
@@ -168,7 +168,11 @@ public static class AiClient
         }
     }
 
-    static string Prompt(string cat, List<string> historyLines, List<string> skipLines, string rules)
+    // Сколько названий просим у ИИ: большая часть предложений отсеивается как уже виденное, запас нужен для ряда.
+    // Каждое название при проверке в TMDB стоит до двух запросов (tv и movie), а у аккаунта лимит запросов в час: не раздувать.
+    const int TitlesAsked = 45;
+
+    static string Prompt(string cat, List<string> historyLines, List<string> skipLines, string rules, List<string> seenLines = null)
     {
         string requirements = string.IsNullOrEmpty(rules) ? string.Empty : "Обязательные требования пользователя: " + rules + ". ";
 
@@ -176,14 +180,20 @@ public static class AiClient
             : "Пользователю не интересно или он бросил (учти это при определении вкуса и не предлагай такое и похожее):\n"
               + string.Join("\n", skipLines) + "\n\n";
 
+        string seen = seenLines == null || seenLines.Count == 0 ? string.Empty
+            : "Уже знакомо пользователю (не предлагай эти названия; «понравилось» учитывай при определении вкуса, «не досмотрел» считай слабым сигналом не в пользу):\n"
+              + string.Join("\n", seenLines) + "\n\n";
+
         return "История просмотров пользователя (категория: " + cat + "):\n" + string.Join("\n", historyLines) + "\n\n"
             + skip
+            + seen
             + "Учитывай жанры, режиссёров, актёров, страну и студию, рейтинг, ключевые слова и сюжет: "
             + "найди общее среди понравившегося и среди того, что не зашло. "
             + "Сначала в 2-3 предложениях, начиная со слова ВКУС:, опиши вкус пользователя (одной строкой). "
             + requirements
-            + "Затем предложи 30 названий, которые могут понравиться, включая малоизвестные, "
-            + "но не из истории выше. Каждое название с новой строки в формате: Название (год). "
+            + "Затем предложи " + TitlesAsked + " названий, которые могут понравиться, включая малоизвестные, "
+            + "но строго не из истории и не из списков выше: ни одно предложенное название не должно в них встречаться, даже в другом переводе. "
+            + "Каждое название с новой строки в формате: Название (год). "
             + "Названия на русском, если есть общеизвестный перевод.";
     }
 
@@ -197,7 +207,7 @@ public static class AiClient
             {
                 ["model"] = conf.Value<string>("model") ?? "GigaChat-3-Ultra",
                 ["temperature"] = 0.3,
-                ["max_tokens"] = 2200,
+                ["max_tokens"] = 3000,
                 ["messages"] = new JArray
                 {
                     new JObject { ["role"] = "system", ["content"] = "Ты эксперт по кино и сериалам. Отвечай обычным текстом по строкам, без JSON и без вступлений." },
@@ -350,6 +360,6 @@ public static class AiClient
         if (taste.Length > 600)
             taste = taste.Substring(0, 600);
 
-        return new AiOutcome { Ok = true, Taste = taste, Titles = titles.Take(40).ToArray() };
+        return new AiOutcome { Ok = true, Taste = taste, Titles = titles.Take(50).ToArray() };
     }
 }
