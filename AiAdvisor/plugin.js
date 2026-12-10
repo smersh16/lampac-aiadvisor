@@ -1888,8 +1888,11 @@
 
     // Выгрузка данных группы для эксперимента с внешним ИИ: история (названия, год, процент досмотра,
     // жанры), локальный топ-20 и 40 лучших кандидатов. JSON кладётся в window.__aiadvisor_export
-    window.aiadvisorExport = function (cat) {
+    // aiadvisorExport('anime') — 40 кандидатов (как раньше); aiadvisorExport('anime', 150) — до 250 (для тестов режима «выбор по id»).
+    // Число запросов к TMDB от размера не зависит: кандидаты уже собраны, limit только обрезает ранжированный список.
+    window.aiadvisorExport = function (cat, size) {
         cat = cat || 'tv';
+        size = Math.max(1, Math.min(250, parseInt(size, 10) || 40));
         window.aiadvisorReset();
         recommend(cat, function (top) {
             prepare(function (data) {
@@ -1902,7 +1905,7 @@
                     history: items.slice(0, 60).map(function (i) {
                         return { t: i.t, y: i.y, p: i.p === undefined ? -1 : i.p, g: genreNames((i.g || []).filter(function (g) { return g !== 16; })) };
                     }),
-                    candidates: top.slice(0, 40).map(card),
+                    candidates: top.slice(0, size).map(card),
                     local_top: top.slice(0, 20).map(function (c) { return (c.title || c.name || '') + ' (' + Core.yearOf(c) + ')'; })
                 };
                 var text = JSON.stringify(out);
@@ -1911,7 +1914,7 @@
                 window.__aiadvisor_export = text;
                 console.log('[aiadvisor] готово: выполните copy(__aiadvisor_export)');
             });
-        }, false, 40);
+        }, false, size);
     };
 
     // Сравнение нашей классификации «аниме/мультфильм» с ключевым словом TMDB «anime» и со справочником Shikimori
