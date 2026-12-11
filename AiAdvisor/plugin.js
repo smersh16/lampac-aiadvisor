@@ -434,6 +434,24 @@
             return out;
         }
 
+        // Режим «выбор по id»: ИИ вернул id из списка кандидатов. Берём карточки только из этого списка:
+        // неизвестные id и повторы отбрасываются (выдуманное название в ряд попасть не может)
+        function pickByIds(pool, ids, limit) {
+            var byId = {};
+            (pool || []).forEach(function (c) { if (byId[c.id] === undefined) byId[c.id] = c; });
+            var seen = {};
+            var cards = [];
+            var dropped = 0;
+            (ids || []).forEach(function (raw) {
+                var id = Number(raw);
+                var c = byId[id];
+                if (!c || seen[id]) { dropped++; return; }
+                seen[id] = true;
+                if (cards.length < limit) cards.push(c);
+            });
+            return { cards: cards, dropped: dropped };
+        }
+
         // История Lampa хранит урезанные карточки без жанров. details: ответ TMDB tv/{id} или movie/{id}.
         // Возвращает новую запись журнала с жанрами, языком, категорией; null, если жанров нет.
         function enrich(item, details) {
@@ -533,6 +551,7 @@
             parseAiTitle: parseAiTitle,
             matchAi: matchAi,
             mergeAi: mergeAi,
+            pickByIds: pickByIds,
             seenList: seenList,
             rank: rank
         };
@@ -550,7 +569,7 @@
     // =====================================================================
     //  Часть Lampa
     // =====================================================================
-    var VERSION = '0.35';
+    var VERSION = '0.36';
     var HOST = '{localhost}';
     var TOKEN = '{token}';
     var CACHE_HOURS = 6;
@@ -1139,6 +1158,121 @@
         });
     }
 
+    // ---- ИИ-подбор «выбор по id» (по умолчанию): плагин отправляет серверу свои лучшие кандидаты (до AI_POOL),
+    // ИИ возвращает id самых подходящих. Выдумать название он не может, проверка по TMDB не нужна (запросов к TMDB нет).
+    // Прежний режим «ИИ называет фильмы сам» остаётся: aiadvisorAiMode('titles')
+    var AI_POOL = 100;
+    var PICK_COUNT = 20;
+    var PICK_MIN = 10;   // меньше кандидатов: выбирать не из чего, ряд остаётся локальным
+
+    function aiMode() {
+        return Lampa.Storage.get('aiadvisor_ai_mode', '') === 'titles' ? 'titles' : 'pick';
+    }
+
+    window.aiadvisorAiMode = function (mode) {
+        if (mode) Lampa.Storage.set('aiadvisor_ai_mode', mode === 'titles' ? 'titles' : 'pick');
+        return aiMode();
+    };
+
+    function pickKey(cat) { return 'aiadvisor_pick_' + cat; }
+
+    function pickCached(cat) {
+        var c = Lampa.Storage.get(pickKey(cat), '');
+        return c && typeof c === 'object' ? c : null;
+    }
+
+    function pickSig(recent, cat) { return aiSig(recent, [], cat) + '|pk1'; }
+
+    function pickPayload(cat, recent, pool) {
+        var ids = {};
+        var list = [];
+        pool.forEach(function (c) {
+            if (ids[c.id]) return;
+            ids[c.id] = true;
+            list.push({ id: c.id, t: c.title || c.name || '', y: Core.yearOf(c), g: genreNames(Core.genreIds(c)) });
+        });
+        return JSON.stringify({
+            cat: cat,
+            rules: aiRules(cat),
+            history: recent.map(function (i) {
+                return { t: i.t, y: i.y, p: i.p === undefined ? -1 : i.p, g: genreNames((i.g || []).filter(function (g) { return g !== 16; })) };
+            }),
+            pool: list
+        });
+    }
+
+    function fetchPick(cat, items, pool, cb) {
+        var recent = aiRecent(items);
+        if (!recent.length || pool.length < PICK_MIN) return cb(null);
+
+        var sig = pickSig(recent, cat);
+        var cached = pickCached(cat);
+        if (cached && cached.sig === sig && Date.now() - cached.ts < AI_TTL && cached.ids) return cb(cached);
+
+        var body = pickPayload(cat, recent, pool);
+        lastAiBody[cat] = body;
+        var net = new Lampa.Reguest();
+        net.timeout(100000);
+        net.silent(apiUrl('/aiadvisor/pick'), function (json) {
+            if (json && json.success && json.ids && json.ids.length) {
+                var entry = { sig: sig, ts: Date.now(), ids: json.ids, src: json.source || '' };
+                Lampa.Storage.set(pickKey(cat), entry);
+                setAiStatus(cat, '');
+                cb(entry);
+            } else {
+                setAiStatus(cat, json && json.error || 'no_answer');
+                cb(cached && cached.ids ? cached : { error: json && json.error || 'no_answer' });
+            }
+        }, function () {
+            setAiStatus(cat, 'network');
+            cb(cached && cached.ids ? cached : { error: 'network' });
+        }, body, { headers: { 'Content-Type': 'application/json' } });
+    }
+
+    var pickPending = {};
+
+    function applyPick(cat, ai, pool, rankCtx, results, debug, done) {
+        if (!ai || !ai.ids) {
+            if (debug) console.log('[aiadvisor] ИИ (выбор по id) недоступен:', ai && ai.error);
+            return done(results);
+        }
+        var res = Core.pickByIds(pool, ai.ids, PICK_COUNT);
+        var skippedWatched = 0;
+        var cards = res.cards.filter(function (c) {
+            if (timelineWatched(c)) { skippedWatched++; return false; }
+            return true;
+        });
+        cards.forEach(function (c) { c.aiadvisor_ai = true; c.overview = 'Рекомендует ИИ. ' + (c.overview || ''); });
+        if (debug) {
+            console.log('[aiadvisor] ИИ (выбор по id): ответ', ({ new: 'новый', cache: 'из кэша сервера', interval: 'прежний (новый не чаще раза в 10 минут)' })[ai.src] || ai.src || '?',
+                '; id получено', ai.ids.length, ', вне списка кандидатов/повторов', res.dropped, ', просмотрено по таймлайну', skippedWatched, ', кандидатов в списке', pool.length);
+            console.log('[aiadvisor] ИИ (выбор по id): выбрано', cards.length, ':', cards.map(function (c) { return c.title || c.name; }).join(' | '));
+        }
+        done(Core.mergeAi(results, cards, 20, PICK_COUNT));
+    }
+
+    function withPick(cat, prefs, items, rankCtx, results, pool, debug, done) {
+        var recent = aiRecent(items);
+        var cached = pickCached(cat);
+        var fresh = cached && cached.ids && cached.sig === pickSig(recent, cat) && Date.now() - cached.ts < AI_TTL;
+
+        // aiadvisorDebug ждёт ответ ИИ; обычное открытие главной не ждёт: берётся последний известный ответ, свежий применится при следующем открытии
+        if (debug) {
+            return fetchPick(cat, items, pool, function (ai) { applyPick(cat, ai, pool, rankCtx, results, debug, done); });
+        }
+
+        if (!fresh && recent.length && !pickPending[cat]) {
+            pickPending[cat] = true;
+            fetchPick(cat, items, pool, function (ai) {
+                pickPending[cat] = false;
+                if (ai && ai.ids) Lampa.Storage.set(storageKey(cat, 'cache'), '');
+            });
+        }
+
+        if (!cached || !cached.ids) return done(results);
+        applyPick(cat, cached, pool, rankCtx, results, false, done);
+    }
+
     // Последний результат обращения к ИИ: пустой код — всё хорошо
     function setAiStatus(cat, code) {
         try { Lampa.Storage.set('aiadvisor_ai_status_' + cat, { code: code, ts: Date.now() }); } catch (e) { /* без статуса */ }
@@ -1254,8 +1388,9 @@
         });
     }
 
-    function withAi(cat, prefs, items, rankCtx, results, debug, thrown, done) {
+    function withAi(cat, prefs, items, rankCtx, results, debug, thrown, done, pool) {
         if (!prefs.ai) return done(results);
+        if (pool && pool.length) return withPick(cat, prefs, items, rankCtx, results, pool, debug, done);
 
         var skips = aiSkips(cat, thrown);
 
@@ -1409,11 +1544,14 @@
 
                 if (limit) return cb(results);
 
+                // для режима «выбор по id» ИИ получает до AI_POOL лучших локальных кандидатов (тот же рейтинг, шире выдача)
+                var pool = prefs.ai && aiMode() === 'pick' ? Core.rank(cands, rankCtx, AI_POOL) : null;
+
                 withAi(cat, prefs, items, rankCtx, results, debug, data.thrown || {}, function (final) {
                     trace(cat + ': ряд пересчитан за ' + (Date.now() - startedAt) + ' мс, карточек: ' + final.length + ', запросов к TMDB: ' + requestList.length + ', не удалось: ' + failedCount);
                     cacheSet(cat, sig, final, sigParts);
                     cb(final);
-                });
+                }, pool);
               } catch (e) {
                 // ошибка в расчёте не должна оставлять ряд «вечно загружающимся»
                 console.log('[aiadvisor] ОШИБКА расчёта ряда «' + cat + '»:', e && e.stack ? e.stack : e);
@@ -1840,7 +1978,7 @@
             Lampa.SettingsApi.addParam({
                 component: 'aiadvisor',
                 param: { name: storageKey(cat, 'ai'), type: 'trigger', default: false },
-                field: { name: 'Подбор с помощью ИИ', description: 'До ' + AI_SLOTS + ' мест в ряду от ИИ (GigaChat): на сервер уходят названия просмотренного. Нужна настройка сервера' },
+                field: { name: 'Подбор с помощью ИИ', description: (aiMode() === 'pick' ? 'ИИ (GigaChat) выбирает и упорядочивает ряд из подобранных кандидатов: на сервер уходят названия просмотренного и кандидатов.' : 'До ' + AI_SLOTS + ' мест в ряду от ИИ (GigaChat): на сервер уходят названия просмотренного.') + ' Нужна настройка сервера' },
                 onChange: pushPrefs
             });
 

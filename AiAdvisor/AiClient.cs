@@ -23,6 +23,7 @@ public class AiOutcome
     public string Error;
     public string Taste = string.Empty;
     public string[] Titles = Array.Empty<string>();
+    public int[] Ids = Array.Empty<int>();
     public string Source = "new"; // new | cache | interval
 }
 
@@ -142,7 +143,7 @@ public static class AiClient
         }
     }
 
-    static AiOutcome Copy(AiOutcome r, string source) => new AiOutcome { Ok = r.Ok, Error = r.Error, Taste = r.Taste, Titles = r.Titles, Source = source };
+    static AiOutcome Copy(AiOutcome r, string source) => new AiOutcome { Ok = r.Ok, Error = r.Error, Taste = r.Taste, Titles = r.Titles, Ids = r.Ids, Source = source };
 
     static AiOutcome Fail(string code) => new AiOutcome { Ok = false, Error = code };
 
@@ -197,7 +198,7 @@ public static class AiClient
             + "Названия на русском, если есть общеизвестный перевод.";
     }
 
-    static async Task<string> Ask(HttpClient client, JObject conf, string prompt)
+    static async Task<string> Ask(HttpClient client, JObject conf, string prompt, string system = null, Action<JObject> tune = null)
     {
         for (int attempt = 0; attempt < 2; attempt++)
         {
@@ -210,10 +211,12 @@ public static class AiClient
                 ["max_tokens"] = 3000,
                 ["messages"] = new JArray
                 {
-                    new JObject { ["role"] = "system", ["content"] = "Ты эксперт по кино и сериалам. Отвечай обычным текстом по строкам, без JSON и без вступлений." },
+                    new JObject { ["role"] = "system", ["content"] = system ?? "Ты эксперт по кино и сериалам. Отвечай обычным текстом по строкам, без JSON и без вступлений." },
                     new JObject { ["role"] = "user", ["content"] = prompt }
                 }
             };
+
+            tune?.Invoke(payload);
 
             using var req = new HttpRequestMessage(HttpMethod.Post, ChatUrl);
             req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + bearer);
@@ -240,6 +243,152 @@ public static class AiClient
         }
 
         throw new AiException("auth");
+    }
+
+    // ---- режим «выбор по id»: ИИ получает список кандидатов плагина и возвращает id самых подходящих ----
+    const int PickCount = 20;
+
+    static readonly JObject PickSchema = JObject.Parse("{\"type\":\"object\",\"properties\":{\"ids\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}}},\"required\":[\"ids\"]}");
+
+    public static async Task<AiOutcome> Pick(string key, string cat, List<string> historyLines, List<string> poolLines, HashSet<int> poolIds, string rules = "")
+    {
+        key = "pick|" + key;
+        string hash = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(cat + "\n" + string.Join("\n", historyLines) + "\n--\n" + string.Join("\n", poolLines) + "\n--\n" + rules)));
+
+        if (cache.TryGetValue(key, out var hit) && hit.hash == hash && DateTime.UtcNow - hit.at < CacheTtl)
+            return Copy(hit.result, "cache");
+
+        if (failures.TryGetValue(key, out var failed) && DateTime.UtcNow - failed.at < ErrorBackoff)
+            return Fail(failed.code);
+
+        // список кандидатов меняется чаще истории: недавний ответ отдаём без нового обращения к ИИ
+        if (cache.TryGetValue(key, out var previous) && lastCall.TryGetValue(key, out var called) && DateTime.UtcNow - called < MinInterval)
+            return Copy(previous.result, "interval");
+
+        var conf = LoadConf();
+        if (conf == null)
+            return Fail("not_configured");
+
+        if (conf.Value<bool?>("enabled") == false)
+            return Fail("disabled");
+
+        if (!await gate.WaitAsync(TimeSpan.FromSeconds(30)))
+            return Fail("busy");
+
+        try
+        {
+            if (cache.TryGetValue(key, out hit) && hit.hash == hash && DateTime.UtcNow - hit.at < CacheTtl)
+                return Copy(hit.result, "cache");
+
+            var client = GetClient();
+            if (client == null)
+                return Remember(key, Fail("no_certificates"));
+
+            lastCall[key] = DateTime.UtcNow;
+            string prompt = PickPrompt(cat, historyLines, poolLines, rules);
+            string system = "Ты помощник по подбору кино и сериалов. Отвечай только JSON-массивом чисел, без пояснений.";
+
+            string answer;
+            try
+            {
+                // строгая схема ответа; если GigaChat её не принял (ошибка 4xx), повторяем без схемы и разбираем текст
+                answer = await Ask(client, conf, prompt, system, p =>
+                {
+                    p["temperature"] = 0.0;
+                    p["max_tokens"] = 600;
+                    p["response_format"] = new JObject { ["type"] = "json_schema", ["schema"] = PickSchema.DeepClone(), ["strict"] = true };
+                });
+            }
+            catch (AiException e) when (e.Code == "http_400" || e.Code == "http_422")
+            {
+                answer = await Ask(client, conf, prompt, system, p =>
+                {
+                    p["temperature"] = 0.0;
+                    p["max_tokens"] = 600;
+                });
+            }
+
+            var result = ParsePick(answer, poolIds);
+            if (!result.Ok)
+                return Remember(key, result);
+
+            cache[key] = (hash, DateTime.UtcNow, result);
+            failures.TryRemove(key, out _);
+            Prune();
+            return result;
+        }
+        catch (AiException e)
+        {
+            return Remember(key, Fail(e.Code));
+        }
+        catch
+        {
+            return Remember(key, Fail("network"));
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    static string PickPrompt(string cat, List<string> historyLines, List<string> poolLines, string rules)
+    {
+        string requirements = string.IsNullOrEmpty(rules) ? string.Empty : "Обязательные требования пользователя: " + rules + ". ";
+
+        return "История просмотров пользователя (категория: " + cat + "):\n" + string.Join("\n", historyLines) + "\n\n"
+            + "Кандидаты (id | название (год) | жанры):\n" + string.Join("\n", poolLines) + "\n\n"
+            + requirements
+            + "Выбери из кандидатов " + PickCount + " самых подходящих этому пользователю, расставь от лучшего к худшему. "
+            + "Старайся не брать подряд тайтлы одного жанра и студии. Используй только id из списка, каждый id не более одного раза. "
+            + "Ответ: JSON-массив id, без пояснений.";
+    }
+
+    // Принимаем объект {"ids":[...]} или просто массив; id вне списка кандидатов и повторы отбрасываются
+    static AiOutcome ParsePick(string text, HashSet<int> poolIds)
+    {
+        JArray arr = null;
+
+        try
+        {
+            var token = JToken.Parse(text);
+            arr = token as JArray ?? (token as JObject)?["ids"] as JArray;
+        }
+        catch
+        {
+            // не JSON целиком: ищем массив в тексте
+        }
+
+        if (arr == null)
+        {
+            var m = Regex.Match(text, @"\[[^\]]*\]");
+            if (m.Success)
+            {
+                try { arr = JArray.Parse(m.Value); }
+                catch { arr = null; }
+            }
+        }
+
+        if (arr == null)
+            return Fail("parse");
+
+        var ids = new List<int>();
+        foreach (var item in arr)
+        {
+            int id;
+            if (item.Type == JTokenType.Integer)
+                id = item.Value<int>();
+            else if (!int.TryParse(item.ToString(), out id))
+                continue;
+
+            if (poolIds.Contains(id) && !ids.Contains(id))
+                ids.Add(id);
+        }
+
+        // меньше пяти допустимых id: ответ не годится, клиент оставит локальный подбор
+        if (ids.Count < 5)
+            return Fail("parse");
+
+        return new AiOutcome { Ok = true, Ids = ids.Take(PickCount).ToArray() };
     }
 
     static async Task<string> GetToken(HttpClient client, JObject conf)

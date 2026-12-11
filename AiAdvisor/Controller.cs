@@ -358,7 +358,91 @@ public class AiAdvisorController : BaseController
             }
         }
 
-        // правила пользователя (год, жанры, стоп-слова): ИИ не предлагает то, что всё равно отсеется
+        string rulesText = RulesText(src);
+
+        var result = await AiClient.Recommend(area + "|" + cat, cat, lines, skipLines, rulesText, seenLines);
+
+        return ContentTo(JsonConvert.SerializeObject(new
+        {
+            success = result.Ok,
+            error = result.Error,
+            taste = result.Taste,
+            titles = result.Titles,
+            source = result.Source,
+            seen = seenLines.Count
+        }), "application/json; charset=utf-8");
+    }
+
+    // Режим «выбор по id»: плагин присылает своих кандидатов (id, название, год, жанры), ИИ выбирает id самых подходящих
+    [HttpPost]
+    [Route("/aiadvisor/pick")]
+    async public Task<ActionResult> Pick()
+    {
+        string area = UserArea();
+        if (area == null)
+            return Fail();
+
+        var body = await ReadBody();
+        if (body is not JObject src || src["history"] is not JArray history || src["pool"] is not JArray pool)
+            return Fail();
+
+        string cat = src.Value<string>("cat");
+        if (Array.IndexOf(cats, cat) < 0)
+            return Fail();
+
+        var lines = new List<string>();
+        foreach (var token in history.Take(60))
+        {
+            if (token is not JObject h)
+                continue;
+
+            string title = Oneline(h.Value<string>("t"), 120);
+            if (title.Length == 0)
+                continue;
+
+            int year = h.Value<int?>("y") ?? 0;
+            int percent = h.Value<int?>("p") ?? -1;
+            string genres = Oneline(h.Value<string>("g"), 80);
+
+            lines.Add("- " + title + " (" + (year > 0 ? year.ToString() : "?") + ")"
+                + (percent >= 0 ? ", досмотрено " + Math.Min(percent, 100) + "%" : "")
+                + (genres.Length > 0 ? " [" + genres + "]" : ""));
+        }
+
+        var poolLines = new List<string>();
+        var poolIds = new HashSet<int>();
+        foreach (var token in pool.Take(150))
+        {
+            if (token is not JObject c)
+                continue;
+
+            int id = c.Value<int?>("id") ?? 0;
+            string title = Oneline(c.Value<string>("t"), 100);
+            if (id <= 0 || title.Length == 0 || !poolIds.Add(id))
+                continue;
+
+            int year = c.Value<int?>("y") ?? 0;
+            string genres = Oneline(c.Value<string>("g"), 80);
+            poolLines.Add(id + " | " + title + " (" + (year > 0 ? year.ToString() : "?") + ")" + (genres.Length > 0 ? " | " + genres : ""));
+        }
+
+        if (lines.Count == 0 || poolLines.Count < 10)
+            return Fail();
+
+        var result = await AiClient.Pick(area + "|" + cat, cat, lines, poolLines, poolIds, RulesText(src));
+
+        return ContentTo(JsonConvert.SerializeObject(new
+        {
+            success = result.Ok,
+            error = result.Error,
+            ids = result.Ids,
+            source = result.Source
+        }), "application/json; charset=utf-8");
+    }
+
+    // правила пользователя (год, жанры, стоп-слова): ИИ не предлагает то, что всё равно отсеется
+    static string RulesText(JObject src)
+    {
         var rules = new List<string>();
         if (src["rules"] is JObject ro)
         {
@@ -375,17 +459,7 @@ public class AiAdvisorController : BaseController
                 rules.Add("не предлагай, если в названии или описании встречается: " + ruleStop);
         }
 
-        var result = await AiClient.Recommend(area + "|" + cat, cat, lines, skipLines, string.Join("; ", rules), seenLines);
-
-        return ContentTo(JsonConvert.SerializeObject(new
-        {
-            success = result.Ok,
-            error = result.Error,
-            taste = result.Taste,
-            titles = result.Titles,
-            source = result.Source,
-            seen = seenLines.Count
-        }), "application/json; charset=utf-8");
+        return string.Join("; ", rules);
     }
 
     // Одна строка о фильме для ИИ: название, год, досмотр, рейтинг, страна, студия, режиссёр, актёры, жанры, ключевые слова, сюжет

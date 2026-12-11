@@ -367,3 +367,12 @@ test('seenList: флаги, исключения, категория, лимит
     assert.strictEqual(out[0].t, 'Любимое', '«понравилось» идёт первым');
     assert.strictEqual(Core.seenList(items, [], favs, 'tv', 2).length, 2, 'лимит соблюдается');
 });
+
+test('pickByIds: только карточки из списка, порядок ответа, без повторов и неизвестных id', () => {
+    const pool = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }];
+    const r = Core.pickByIds(pool, [3, 99, 1, 3, '2', 5], 3);
+    assert.deepStrictEqual(r.cards.map(c => c.id), [3, 1, 2], 'порядок ответа, строковый id приводится к числу');
+    assert.strictEqual(r.dropped, 3, 'неизвестные и повторы посчитаны');
+    assert.deepStrictEqual(Core.pickByIds(pool, [4, 3, 2, 1], 2).cards.map(c => c.id), [4, 3], 'лимит соблюдается');
+    assert.deepStrictEqual(Core.pickByIds(pool, null, 5).cards, [], 'пустой ответ');
+});
