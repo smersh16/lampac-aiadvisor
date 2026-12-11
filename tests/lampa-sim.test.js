@@ -74,6 +74,14 @@ global.Lampa = {
                 posts.push({ url, body: JSON.parse(body) });
                 return ok(global.__aiFail ? { success: false, error: 'not_configured' } : { success: true, taste: 'любит тайны', titles: ['Новое аниме (2020)', 'Выдумка (2019)'] });
             }
+            if (body && url.includes('/aiadvisor/pick')) {
+                const asked = JSON.parse(body);
+                posts.push({ url, body: asked });
+                // ответ сети приходит асинхронно (как в Lampa): ряд успевает записаться в кэш раньше
+                if (global.__aiFail) return setTimeout(() => ok({ success: false, error: 'not_configured' }), 0);
+                const ids = asked.pool.map(c => c.id).slice(0, 6).reverse();
+                return setTimeout(() => ok({ success: true, ids: ids.concat([99999, ids[0]]), source: 'new' }), 0);
+            }
             if (body) { posts.push({ url, body: JSON.parse(body) }); return ok({ success: true }); }
             if (url.includes('/aiadvisor/data')) return ok({ seen: global.__seen || { anime: [], cartoon: [], tv: [], movie: [] }, prefs: {} });
             fail();
@@ -122,7 +130,7 @@ function run(name) {
     assert.ok(rows.every(r => r.screen.includes('main')));
     assert.ok(settings.length > 20, 'настройки зарегистрированы');
     const ver = settings.find(p => p.param.name === 'aiadvisor_version');
-    assert.ok(ver && ver.field.description === '0.34', 'версия показана в настройках');
+    assert.ok(ver && ver.field.description === '0.36', 'версия показана в настройках');
 
     // повторная загрузка плагина не дублирует ряды и настройки
     const settingsBefore = settings.length;
@@ -192,6 +200,7 @@ function run(name) {
     store['aiadvisor_anime_cache'] = '';
 
     // ИИ-подбор: названия от сервера ищутся в TMDB, выдуманные отсеиваются, места ограничены
+    store['aiadvisor_ai_mode'] = 'titles';
     store['aiadvisor_anime_ai'] = true;
     window.aiadvisorReset();
     const t0 = Date.now();
@@ -246,6 +255,46 @@ function run(name) {
     global.__aiFail = false;
     store['aiadvisor_anime_ai'] = false;
     store['aiadvisor_ai_anime'] = '';
+    window.aiadvisorReset();
+
+    // режим «выбор по id» (по умолчанию): ИИ получает кандидатов плагина и возвращает id; запросов к TMDB за названиями нет
+    store['aiadvisor_ai_mode'] = '';
+    const discoverBackup = tmdbData['discover/tv'];
+    const extraAnime = [];
+    for (let i = 0; i < 12; i++) extraAnime.push({ id: 200 + i, name: 'Аниме ' + i, first_air_date: '2019-01-01', genre_ids: [16, 10759], original_language: 'ja', vote_average: 8, vote_count: 900 });
+    tmdbData['discover/tv'] = discoverBackup.concat(extraAnime);
+    store['aiadvisor_anime_ai'] = true;
+    store['aiadvisor_pick_anime'] = '';
+    window.aiadvisorReset();
+    const pickFirst = await run('aiadvisor_anime');
+    assert.ok(!pickFirst.results.some(r => r.overview && r.overview.startsWith('Рекомендует ИИ')), 'первый ряд строится без ожидания ИИ');
+    await new Promise(r => setTimeout(r, 100));
+    const pickPost = posts.filter(p => p.url.includes('/aiadvisor/pick')).pop();
+    assert.ok(pickPost && pickPost.body.cat === 'anime' && pickPost.body.pool.length >= 10 && pickPost.body.history.length >= 1, 'на сервер ушли история и кандидаты');
+    assert.strictEqual(new Set(pickPost.body.pool.map(c => c.id)).size, pickPost.body.pool.length, 'id кандидатов не повторяются');
+    assert.ok(pickPost.body.pool.every(c => c.t && 'y' in c && 'g' in c), 'у кандидата есть название, год, жанры');
+    assert.ok(!('uid' in pickPost.body), 'идентификаторов пользователя в теле нет');
+    const searchBefore = tmdbCalls.filter(c => c.method === 'search/tv').length;
+    const wantedIds = pickPost.body.pool.map(c => c.id).slice(0, 6).reverse();
+    const pickRow = await run('aiadvisor_anime');
+    const pickAi = pickRow.results.filter(r => r.aiadvisor_ai);
+    assert.deepStrictEqual(pickAi.map(r => r.id), wantedIds, 'карточки ИИ идут в порядке ответа; id вне списка и повторы отброшены');
+    assert.ok(pickAi.every(r => r.overview.startsWith('Рекомендует ИИ')), 'подпись ИИ');
+    assert.strictEqual(tmdbCalls.filter(c => c.method === 'search/tv').length, searchBefore, 'поиск названий в TMDB не нужен');
+    const pickCalls = posts.filter(p => p.url.includes('/aiadvisor/pick')).length;
+    window.aiadvisorReset();
+    await run('aiadvisor_anime');
+    assert.strictEqual(posts.filter(p => p.url.includes('/aiadvisor/pick')).length, pickCalls, 'ответ ИИ взят из кэша');
+    // сервер ИИ не настроен: ряд строится локально
+    store['aiadvisor_pick_anime'] = '';
+    global.__aiFail = true;
+    window.aiadvisorReset();
+    const pickNoAi = await run('aiadvisor_anime');
+    assert.ok(pickNoAi.results.length > 0 && !pickNoAi.results.some(r => r.aiadvisor_ai), 'без ИИ ряд локальный');
+    global.__aiFail = false;
+    tmdbData['discover/tv'] = discoverBackup;
+    store['aiadvisor_anime_ai'] = false;
+    store['aiadvisor_pick_anime'] = '';
     window.aiadvisorReset();
 
     // отметки в меню карточки: два пункта, запись в журнал, x=1 для «не интересно»

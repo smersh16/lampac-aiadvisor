@@ -337,3 +337,42 @@ test('сюжет обрезается по границе слова', () => {
 });
 
 console.log('\n' + passed + ' тестов прошло');
+
+test('seenList: флаги, исключения, категория, лимит', () => {
+    const items = [
+        { media: 'tv', id: 1, t: 'Досмотрено', y: 2020, p: 100, ts: 3 },
+        { media: 'tv', id: 2, t: 'Бросил на середине', y: 2021, p: 30, ts: 2 },
+        { media: 'tv', id: 3, t: 'Открывал', y: 2022, p: -1, ts: 1 },
+        { media: 'tv', id: 4, t: 'Ручная отметка', y: 2019, p: -1, x: 2, ts: 0 },
+        { media: 'tv', id: 5, t: 'В недавних', y: 2023, p: 100, ts: 9 }
+    ];
+    const favs = [
+        { card: { id: 10, media_type: 'tv', name: 'Любимое', first_air_date: '2018-01-01', genre_ids: [18] }, type: 'like' },
+        { card: { id: 11, media_type: 'tv', name: 'Позже', first_air_date: '2024-01-01', genre_ids: [18] }, type: 'wath' },
+        { card: { id: 12, media_type: 'tv', name: 'Брошено', first_air_date: '2017-01-01', genre_ids: [18] }, type: 'thrown' },
+        { card: { id: 13, media_type: 'movie', title: 'Фильм', release_date: '2016-01-01', genre_ids: [18] }, type: 'like' }
+    ];
+    const out = Core.seenList(items, ['tv:5'], favs, 'tv', 150);
+    const byTitle = {};
+    out.forEach(o => { byTitle[o.t] = o.f; });
+    assert.strictEqual(byTitle['Досмотрено'], 'смотрел');
+    assert.strictEqual(byTitle['Бросил на середине'], 'не досмотрел');
+    assert.strictEqual(byTitle['Открывал'], 'открывал');
+    assert.strictEqual(byTitle['Ручная отметка'], 'смотрел');
+    assert.strictEqual(byTitle['Любимое'], 'понравилось');
+    assert.strictEqual(byTitle['Позже'], 'в закладках');
+    assert.strictEqual(byTitle['В недавних'], undefined, 'исключённое не попадает');
+    assert.strictEqual(byTitle['Брошено'], undefined, '«брошено» идёт отдельным списком skip');
+    assert.strictEqual(byTitle['Фильм'], undefined, 'другая категория не попадает');
+    assert.strictEqual(out[0].t, 'Любимое', '«понравилось» идёт первым');
+    assert.strictEqual(Core.seenList(items, [], favs, 'tv', 2).length, 2, 'лимит соблюдается');
+});
+
+test('pickByIds: только карточки из списка, порядок ответа, без повторов и неизвестных id', () => {
+    const pool = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }];
+    const r = Core.pickByIds(pool, [3, 99, 1, 3, '2', 5], 3);
+    assert.deepStrictEqual(r.cards.map(c => c.id), [3, 1, 2], 'порядок ответа, строковый id приводится к числу');
+    assert.strictEqual(r.dropped, 3, 'неизвестные и повторы посчитаны');
+    assert.deepStrictEqual(Core.pickByIds(pool, [4, 3, 2, 1], 2).cards.map(c => c.id), [4, 3], 'лимит соблюдается');
+    assert.deepStrictEqual(Core.pickByIds(pool, null, 5).cards, [], 'пустой ответ');
+});

@@ -389,6 +389,37 @@
             return null;
         }
 
+        // Список «уже знакомо» для ИИ: записи журнала, не вошедшие в exclude (ключи seenKey), и закладки Lampa.
+        // Флаг f — отношение пользователя. favs: [{ card, type }]. Только то, что известно точно:
+        // «нравится» и «просмотрено» — списки Lampa; остальные закладки — просто «в закладках».
+        function seenList(items, exclude, favs, cat, limit) {
+            var taken = {};
+            (exclude || []).forEach(function (k) { taken[k] = true; });
+            var entries = [];
+
+            function add(k, t, y, f, pr, ts) {
+                if (!k || taken[k] || !t) return;
+                taken[k] = true;
+                entries.push({ t: String(t).slice(0, 80), y: y || 0, f: f, pr: pr, ts: ts || 0 });
+            }
+
+            (favs || []).forEach(function (e) {
+                var c = e && e.card;
+                if (!c || !toInt(c.id) || e.type === 'thrown' || categoryOf(c) !== cat) return;
+                var f = e.type === 'like' ? 'понравилось' : e.type === 'viewed' ? 'смотрел' : 'в закладках';
+                add(seenKey(mediaOf(c), c.id), titleOf(c), yearOf(c), f, e.type === 'like' ? 0 : 3, 0);
+            });
+
+            (items || []).forEach(function (i) {
+                if (!i || !i.t) return;
+                var f = i.x === 2 || i.p >= 80 ? 'смотрел' : i.p >= 0 ? 'не досмотрел' : 'открывал';
+                add(seenKey(i.media, i.id), i.t, i.y, f, 2, i.ts);
+            });
+
+            entries.sort(function (a, b) { return a.pr - b.pr || b.ts - a.ts; });
+            return entries.slice(0, limit || 150).map(function (e) { return { t: e.t, y: e.y, f: e.f }; });
+        }
+
         // Рекомендации ИИ занимают до slots мест, расставлены через две позиции; остальное — локальный подбор
         function mergeAi(local, ai, limit, slots) {
             var picked = ai.slice(0, Math.min(slots, limit));
@@ -401,6 +432,24 @@
                 out.splice(pos, 0, c);
             });
             return out;
+        }
+
+        // Режим «выбор по id»: ИИ вернул id из списка кандидатов. Берём карточки только из этого списка:
+        // неизвестные id и повторы отбрасываются (выдуманное название в ряд попасть не может)
+        function pickByIds(pool, ids, limit) {
+            var byId = {};
+            (pool || []).forEach(function (c) { if (byId[c.id] === undefined) byId[c.id] = c; });
+            var seen = {};
+            var cards = [];
+            var dropped = 0;
+            (ids || []).forEach(function (raw) {
+                var id = Number(raw);
+                var c = byId[id];
+                if (!c || seen[id]) { dropped++; return; }
+                seen[id] = true;
+                if (cards.length < limit) cards.push(c);
+            });
+            return { cards: cards, dropped: dropped };
         }
 
         // История Lampa хранит урезанные карточки без жанров. details: ответ TMDB tv/{id} или movie/{id}.
@@ -502,6 +551,8 @@
             parseAiTitle: parseAiTitle,
             matchAi: matchAi,
             mergeAi: mergeAi,
+            pickByIds: pickByIds,
+            seenList: seenList,
             rank: rank
         };
     })();
@@ -518,7 +569,7 @@
     // =====================================================================
     //  Часть Lampa
     // =====================================================================
-    var VERSION = '0.34';
+    var VERSION = '0.36';
     var HOST = '{localhost}';
     var TOKEN = '{token}';
     var CACHE_HOURS = 6;
@@ -923,6 +974,7 @@
     // ---- ИИ-подбор (необязательный): сервер спрашивает GigaChat, плагин проверяет названия через TMDB ----
     var AI_SLOTS = 8;
     var AI_TTL = 24 * 3600 * 1000;
+    var SEEN_MAX = 150;  // сколько коротких строк «уже знакомо» уходит ИИ
 
     function aiKey(cat) { return 'aiadvisor_ai_' + cat; }
 
@@ -1055,7 +1107,7 @@
     }
 
     function aiSig(recent, skips, cat) {
-        return recent.map(function (i) { return i.media + i.id + ':' + (i.p === undefined ? -1 : i.p); }).join(',') + '|' + JSON.stringify(aiRules(cat));  // список «не интересно» в ключ не входит: новая отметка не вызывает запрос к ИИ
+        return recent.map(function (i) { return i.media + i.id + ':' + (i.p === undefined ? -1 : i.p); }).join(',') + '|' + JSON.stringify(aiRules(cat)) + '|s1';  // список «не интересно» в ключ не входит: новая отметка не вызывает запрос к ИИ
     }
 
     function fetchAi(cat, items, skips, cb) {
@@ -1076,9 +1128,12 @@
                 .map(function (e) { e.o = (meta[e.k] || {}).on || ''; return e; });
 
             ensureShiki(shikiList, function (shiki) {
+                var known = recent.map(function (i) { return i.media + ':' + i.id; }).concat(skips.map(function (e) { return e.k; }));
+                var seen = Core.seenList(items, known, favoriteEntries(), cat, SEEN_MAX);
                 var body = JSON.stringify({
                     cat: cat,
                     rules: aiRules(cat),
+                    seen: seen,
                     history: recent.map(function (i) {
                         var k = i.media + ':' + i.id;
                         var row = { t: i.t, y: i.y, p: i.p === undefined ? -1 : i.p, g: genreNames((i.g || []).filter(function (g) { return g !== 16; })) };
@@ -1101,6 +1156,121 @@
                 postAi(cat, sig, cached, body, cb);
             });
         });
+    }
+
+    // ---- ИИ-подбор «выбор по id» (по умолчанию): плагин отправляет серверу свои лучшие кандидаты (до AI_POOL),
+    // ИИ возвращает id самых подходящих. Выдумать название он не может, проверка по TMDB не нужна (запросов к TMDB нет).
+    // Прежний режим «ИИ называет фильмы сам» остаётся: aiadvisorAiMode('titles')
+    var AI_POOL = 100;
+    var PICK_COUNT = 20;
+    var PICK_MIN = 10;   // меньше кандидатов: выбирать не из чего, ряд остаётся локальным
+
+    function aiMode() {
+        return Lampa.Storage.get('aiadvisor_ai_mode', '') === 'titles' ? 'titles' : 'pick';
+    }
+
+    window.aiadvisorAiMode = function (mode) {
+        if (mode) Lampa.Storage.set('aiadvisor_ai_mode', mode === 'titles' ? 'titles' : 'pick');
+        return aiMode();
+    };
+
+    function pickKey(cat) { return 'aiadvisor_pick_' + cat; }
+
+    function pickCached(cat) {
+        var c = Lampa.Storage.get(pickKey(cat), '');
+        return c && typeof c === 'object' ? c : null;
+    }
+
+    function pickSig(recent, cat) { return aiSig(recent, [], cat) + '|pk1'; }
+
+    function pickPayload(cat, recent, pool) {
+        var ids = {};
+        var list = [];
+        pool.forEach(function (c) {
+            if (ids[c.id]) return;
+            ids[c.id] = true;
+            list.push({ id: c.id, t: c.title || c.name || '', y: Core.yearOf(c), g: genreNames(Core.genreIds(c)) });
+        });
+        return JSON.stringify({
+            cat: cat,
+            rules: aiRules(cat),
+            history: recent.map(function (i) {
+                return { t: i.t, y: i.y, p: i.p === undefined ? -1 : i.p, g: genreNames((i.g || []).filter(function (g) { return g !== 16; })) };
+            }),
+            pool: list
+        });
+    }
+
+    function fetchPick(cat, items, pool, cb) {
+        var recent = aiRecent(items);
+        if (!recent.length || pool.length < PICK_MIN) return cb(null);
+
+        var sig = pickSig(recent, cat);
+        var cached = pickCached(cat);
+        if (cached && cached.sig === sig && Date.now() - cached.ts < AI_TTL && cached.ids) return cb(cached);
+
+        var body = pickPayload(cat, recent, pool);
+        lastAiBody[cat] = body;
+        var net = new Lampa.Reguest();
+        net.timeout(100000);
+        net.silent(apiUrl('/aiadvisor/pick'), function (json) {
+            if (json && json.success && json.ids && json.ids.length) {
+                var entry = { sig: sig, ts: Date.now(), ids: json.ids, src: json.source || '' };
+                Lampa.Storage.set(pickKey(cat), entry);
+                setAiStatus(cat, '');
+                cb(entry);
+            } else {
+                setAiStatus(cat, json && json.error || 'no_answer');
+                cb(cached && cached.ids ? cached : { error: json && json.error || 'no_answer' });
+            }
+        }, function () {
+            setAiStatus(cat, 'network');
+            cb(cached && cached.ids ? cached : { error: 'network' });
+        }, body, { headers: { 'Content-Type': 'application/json' } });
+    }
+
+    var pickPending = {};
+
+    function applyPick(cat, ai, pool, rankCtx, results, debug, done) {
+        if (!ai || !ai.ids) {
+            if (debug) console.log('[aiadvisor] ИИ (выбор по id) недоступен:', ai && ai.error);
+            return done(results);
+        }
+        var res = Core.pickByIds(pool, ai.ids, PICK_COUNT);
+        var skippedWatched = 0;
+        var cards = res.cards.filter(function (c) {
+            if (timelineWatched(c)) { skippedWatched++; return false; }
+            return true;
+        });
+        cards.forEach(function (c) { c.aiadvisor_ai = true; c.overview = 'Рекомендует ИИ. ' + (c.overview || ''); });
+        if (debug) {
+            console.log('[aiadvisor] ИИ (выбор по id): ответ', ({ new: 'новый', cache: 'из кэша сервера', interval: 'прежний (новый не чаще раза в 10 минут)' })[ai.src] || ai.src || '?',
+                '; id получено', ai.ids.length, ', вне списка кандидатов/повторов', res.dropped, ', просмотрено по таймлайну', skippedWatched, ', кандидатов в списке', pool.length);
+            console.log('[aiadvisor] ИИ (выбор по id): выбрано', cards.length, ':', cards.map(function (c) { return c.title || c.name; }).join(' | '));
+        }
+        done(Core.mergeAi(results, cards, 20, PICK_COUNT));
+    }
+
+    function withPick(cat, prefs, items, rankCtx, results, pool, debug, done) {
+        var recent = aiRecent(items);
+        var cached = pickCached(cat);
+        var fresh = cached && cached.ids && cached.sig === pickSig(recent, cat) && Date.now() - cached.ts < AI_TTL;
+
+        // aiadvisorDebug ждёт ответ ИИ; обычное открытие главной не ждёт: берётся последний известный ответ, свежий применится при следующем открытии
+        if (debug) {
+            return fetchPick(cat, items, pool, function (ai) { applyPick(cat, ai, pool, rankCtx, results, debug, done); });
+        }
+
+        if (!fresh && recent.length && !pickPending[cat]) {
+            pickPending[cat] = true;
+            fetchPick(cat, items, pool, function (ai) {
+                pickPending[cat] = false;
+                if (ai && ai.ids) Lampa.Storage.set(storageKey(cat, 'cache'), '');
+            });
+        }
+
+        if (!cached || !cached.ids) return done(results);
+        applyPick(cat, cached, pool, rankCtx, results, false, done);
     }
 
     // Последний результат обращения к ИИ: пустой код — всё хорошо
@@ -1135,7 +1305,7 @@
         net.timeout(100000);
         net.silent(apiUrl('/aiadvisor/ai'), function (json) {
             if (json && json.success && json.titles && json.titles.length) {
-                var entry = { sig: sig, ts: Date.now(), taste: json.taste || '', titles: json.titles, src: json.source || '' };
+                var entry = { sig: sig, ts: Date.now(), taste: json.taste || '', titles: json.titles, src: json.source || '', seen: json.seen };
                 Lampa.Storage.set(aiKey(cat), entry);
                 setAiStatus(cat, '');
                 cb(entry);
@@ -1153,7 +1323,7 @@
     // Названия от модели -> карточки TMDB (поиск по названию и году, совпадение названия обязательно)
     function resolveAi(cat, titles, cb) {
         var medias = cat === 'tv' ? ['tv'] : cat === 'movie' ? ['movie'] : ['tv', 'movie'];
-        var parsed = titles.map(Core.parseAiTitle).filter(Boolean).slice(0, 40);
+        var parsed = titles.map(Core.parseAiTitle).filter(Boolean).slice(0, 50);
         var found = new Array(parsed.length);
         var loose = new Array(parsed.length);
         var near = new Array(parsed.length);
@@ -1218,8 +1388,9 @@
         });
     }
 
-    function withAi(cat, prefs, items, rankCtx, results, debug, thrown, done) {
+    function withAi(cat, prefs, items, rankCtx, results, debug, thrown, done, pool) {
         if (!prefs.ai) return done(results);
+        if (pool && pool.length) return withPick(cat, prefs, items, rankCtx, results, pool, debug, done);
 
         var skips = aiSkips(cat, thrown);
 
@@ -1263,6 +1434,7 @@
                     try {
                         var sent = JSON.parse(lastAiBody[cat] || '{}');
                         console.log('[aiadvisor] ИИ: образец запроса (' + cat + ') —', JSON.stringify((sent.history || []).slice(0, 2)), '| skip:', JSON.stringify((sent.skip || []).slice(0, 1)));
+                        console.log('[aiadvisor] ИИ: seen в запросе (' + cat + '): отправлено', (sent.seen || []).length, ', принято сервером', ai.seen === undefined ? 'нет данных' : ai.seen, '; образец:', JSON.stringify((sent.seen || []).slice(0, 5)));
                     } catch (e) { /* без образца */ }
                     console.log('[aiadvisor] ИИ: принято по смягчённому правилу (' + (looseUsed || []).length + '):\n' + ((looseUsed || []).join('\n') || '—'));
                     console.log('[aiadvisor] ИИ: не найдено в TMDB (' + (misses || []).length + '):\n' + ((misses || []).join('\n') || '—'));
@@ -1372,11 +1544,14 @@
 
                 if (limit) return cb(results);
 
+                // для режима «выбор по id» ИИ получает до AI_POOL лучших локальных кандидатов (тот же рейтинг, шире выдача)
+                var pool = prefs.ai && aiMode() === 'pick' ? Core.rank(cands, rankCtx, AI_POOL) : null;
+
                 withAi(cat, prefs, items, rankCtx, results, debug, data.thrown || {}, function (final) {
                     trace(cat + ': ряд пересчитан за ' + (Date.now() - startedAt) + ' мс, карточек: ' + final.length + ', запросов к TMDB: ' + requestList.length + ', не удалось: ' + failedCount);
                     cacheSet(cat, sig, final, sigParts);
                     cb(final);
-                });
+                }, pool);
               } catch (e) {
                 // ошибка в расчёте не должна оставлять ряд «вечно загружающимся»
                 console.log('[aiadvisor] ОШИБКА расчёта ряда «' + cat + '»:', e && e.stack ? e.stack : e);
@@ -1630,6 +1805,16 @@
         try { return Lampa.Favorite.get({ type: type }) || []; } catch (e) { return []; }
     }
 
+    // Закладки Lampa со своим типом списка: для флагов «понравилось», «смотрел», «в закладках»
+    function favoriteEntries() {
+        var out = [];
+        FAV_TYPES.forEach(function (t) {
+            if (t === 'thrown') return;
+            favoriteCards(t).forEach(function (c) { if (c && c.id) out.push({ card: c, type: t }); });
+        });
+        return out;
+    }
+
     function addFavorites(watched) {
         var n = 0;
         FAV_TYPES.forEach(function (t) {
@@ -1793,7 +1978,7 @@
             Lampa.SettingsApi.addParam({
                 component: 'aiadvisor',
                 param: { name: storageKey(cat, 'ai'), type: 'trigger', default: false },
-                field: { name: 'Подбор с помощью ИИ', description: 'До ' + AI_SLOTS + ' мест в ряду от ИИ (GigaChat): на сервер уходят названия просмотренного. Нужна настройка сервера' },
+                field: { name: 'Подбор с помощью ИИ', description: (aiMode() === 'pick' ? 'ИИ (GigaChat) выбирает и упорядочивает ряд из подобранных кандидатов: на сервер уходят названия просмотренного и кандидатов.' : 'До ' + AI_SLOTS + ' мест в ряду от ИИ (GigaChat): на сервер уходят названия просмотренного.') + ' Нужна настройка сервера' },
                 onChange: pushPrefs
             });
 
@@ -1841,8 +2026,11 @@
 
     // Выгрузка данных группы для эксперимента с внешним ИИ: история (названия, год, процент досмотра,
     // жанры), локальный топ-20 и 40 лучших кандидатов. JSON кладётся в window.__aiadvisor_export
-    window.aiadvisorExport = function (cat) {
+    // aiadvisorExport('anime') — 40 кандидатов (как раньше); aiadvisorExport('anime', 150) — до 250 (для тестов режима «выбор по id»).
+    // Число запросов к TMDB от размера не зависит: кандидаты уже собраны, limit только обрезает ранжированный список.
+    window.aiadvisorExport = function (cat, size) {
         cat = cat || 'tv';
+        size = Math.max(1, Math.min(250, parseInt(size, 10) || 40));
         window.aiadvisorReset();
         recommend(cat, function (top) {
             prepare(function (data) {
@@ -1855,7 +2043,7 @@
                     history: items.slice(0, 60).map(function (i) {
                         return { t: i.t, y: i.y, p: i.p === undefined ? -1 : i.p, g: genreNames((i.g || []).filter(function (g) { return g !== 16; })) };
                     }),
-                    candidates: top.slice(0, 40).map(card),
+                    candidates: top.slice(0, size).map(card),
                     local_top: top.slice(0, 20).map(function (c) { return (c.title || c.name || '') + ' (' + Core.yearOf(c) + ')'; })
                 };
                 var text = JSON.stringify(out);
@@ -1864,7 +2052,7 @@
                 window.__aiadvisor_export = text;
                 console.log('[aiadvisor] готово: выполните copy(__aiadvisor_export)');
             });
-        }, false, 40);
+        }, false, size);
     };
 
     // Сравнение нашей классификации «аниме/мультфильм» с ключевым словом TMDB «anime» и со справочником Shikimori
